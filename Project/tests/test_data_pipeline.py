@@ -119,3 +119,63 @@ def test_standardize_modalities_leakage():
         train_dict, val_dict_changed, None, continuous_modalities=["rna"]
     )
     assert np.allclose(tr_out_2["rna"], expected_train_scaled)
+
+
+def test_mutation_leakage():
+    # Construct a synthetic DataFrame where a mutation column is 0 in training
+    # but 1 in the test set.
+    data = {
+        "time": [10, 20, 30],
+        "vital.status": [1, 0, 1],
+        "rs_rna1": [1.0, 2.0, 3.0],
+        "cn_copy1": [0.5, -0.5, 0.0],
+        "mu_mut_leaked": [0, 0, 1], # train (idx 0, 1) is all-zero, test (idx 2) is non-zero
+        "mu_mut_clean": [1, 0, 0], # train (idx 0, 1) has non-zero, test is zero
+        "pp_prot1": [1.2, 0.8, 1.5],
+        "PR.Status": ["Pos", "Neg", "Pos"],
+    }
+    df = pd.DataFrame(data)
+    
+    config = {
+        "data": {
+            "modality_prefixes": {
+                "rna": "rs_",
+                "cn": "cn_",
+                "mutation": "mu_",
+                "protein": "pp_",
+            },
+            "clinical_columns": ["PR.Status"],
+            "event_column": "vital.status",
+            "time_column": "time",
+        }
+    }
+    
+    # Since load_and_separate uses pd.read_csv(data_path), let's write to a temp file
+    import tempfile
+    import os
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        df.to_csv(tmp.name, index=False)
+        tmp_name = tmp.name
+        
+    try:
+        from src.data_pipeline import prepare_fold_data_3way
+        data_info = load_and_separate(tmp_name, config=config)
+        train_idx = np.array([0, 1])
+        val_idx = np.array([0])
+        test_idx = np.array([2])
+        
+        train_ds, val_ds, test_ds = prepare_fold_data_3way(
+            data_info, config, train_idx, val_idx, test_idx
+        )
+        
+        # CN has 1 feature, mutations should only keep mu_mut_clean (1 feature). Total DNA dim should be 2.
+        # mu_mut_leaked should be filtered out!
+        assert train_ds.dna.shape[1] == 2
+        assert val_ds.dna.shape[1] == 2
+        assert test_ds.dna.shape[1] == 2
+    finally:
+        try:
+            os.remove(tmp_name)
+        except Exception:
+            pass
+

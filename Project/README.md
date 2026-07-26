@@ -72,15 +72,19 @@ collapse — both optimised jointly with a **deep Cox Proportional-Hazards loss*
 
 λ_orth = 2.0 selected on internal validation (mean val C-index 0.7995 ± 0.0837).
 
+<!-- AUTO-GENERATED-TABLE:BRCA:START -->
+
 | Model | Mean ± SD | 95 % Bootstrap CI | Δ vs DHOF | Cohen's *d* | *p*_adj |
 |:---|:---:|:---:|:---:|:---:|:---:|
-| **No-Var Ablation** | **0.6527 ± 0.0672** | [0.642, 0.664] | +0.003 | −0.08 | 1.000 |
-| **DHOF (Full, λ=2.0)** | **0.6495 ± 0.0802** | [0.638, 0.661] | — | — | — |
-| RSF | 0.6384 ± 0.0541 | [0.629, 0.648] | −0.011 | 0.15 | 1.000 |
-| Naïve Concatenation | 0.6267 ± 0.0586 | [0.617, 0.637] | −0.023 | 0.29 | 1.000 |
-| No-Orth Ablation | 0.6137 ± 0.0723 | [0.603, 0.625] | −0.036 | 0.45 | 1.000 |
-| CoxNet | 0.6196 ± 0.0573 | [0.610, 0.629] | −0.030 | 0.38 | 1.000 |
-| Attention Fusion | 0.6073 ± 0.0470 | [0.598, 0.617] | −0.042 | 0.51 | 1.000 |
+| **DHOF (Full)** | **0.6447 ± 0.0872** | [0.613, 0.670] | — | — | — |
+| **No-Var Ablation** | 0.6583 ± 0.0683 | [0.622, 0.678] | +0.0137 | -0.28 | 1.000 |
+| Naïve Concatenation | 0.6249 ± 0.0507 | [0.593, 0.646] | -0.0198 | 0.24 | 1.000 |
+| No-Orth Ablation | 0.6158 ± 0.0750 | [0.581, 0.636] | -0.0289 | 0.36 | 1.000 |
+| CoxNet | 0.6157 ± 0.0484 | [0.587, 0.640] | -0.0289 | 0.31 | 1.000 |
+| Attention Fusion | 0.6022 ± 0.0513 | [0.559, 0.616] | -0.0425 | 0.52 | 1.000 |
+| RSF | 0.5739 ± 0.0777 | [0.542, 0.595] | -0.0708 | 0.66 | 1.000 |
+
+<!-- AUTO-GENERATED-TABLE:BRCA:END -->
 
 ---
 
@@ -88,15 +92,17 @@ collapse — both optimised jointly with a **deep Cox Proportional-Hazards loss*
 
 λ_orth = 0.5 selected on internal validation (mean val C-index 0.6962 ± 0.0473).
 
+<!-- AUTO-GENERATED-TABLE:LUAD:START -->
+
 | Model | Mean ± SD | 95 % Bootstrap CI | Δ vs DHOF | Cohen's *d* | *p*_adj |
 |:---|:---:|:---:|:---:|:---:|:---:|
-| **DHOF (Full, λ=0.5)** | **0.6422 ± 0.0516** | [0.632, 0.652] | — | — | — |
-| No-Var Ablation | 0.6350 ± 0.0494 | [0.625, 0.645] | −0.007 | 0.22 | 1.000 |
-| RSF | 0.6271 ± 0.0498 | [0.617, 0.637] | −0.015 | 0.31 | 1.000 |
-| No-Orth Ablation | 0.6206 ± 0.0492 | [0.610, 0.631] | −0.022 | 0.38 | 1.000 |
-| Naïve Concatenation | 0.6151 ± 0.0474 | [0.605, 0.625] | −0.027 | 0.64 | 1.000 |
-| CoxNet | 0.6089 ± 0.0612 | [0.598, 0.620] | −0.033 | 0.52 | 1.000 |
-| Attention Fusion | 0.6110 ± 0.0529 | [0.601, 0.621] | −0.031 | 0.59 | 1.000 |
+| **DHOF (Full)** | **0.6422 ± 0.0527** | [0.621, 0.664] | — | — | — |
+| **No-Var Ablation** | 0.6350 ± 0.0504 | [0.616, 0.654] | -0.0072 | 0.22 | 1.000 |
+| No-Orth Ablation | 0.6206 ± 0.0502 | [0.603, 0.640] | -0.0216 | 0.38 | 1.000 |
+| Naïve Concatenation | 0.6151 ± 0.0484 | [0.598, 0.635] | -0.0271 | 0.64 | 1.000 |
+| Attention Fusion | 0.6110 ± 0.0540 | [0.593, 0.632] | -0.0312 | 0.59 | 1.000 |
+
+<!-- AUTO-GENERATED-TABLE:LUAD:END -->
 
 ---
 

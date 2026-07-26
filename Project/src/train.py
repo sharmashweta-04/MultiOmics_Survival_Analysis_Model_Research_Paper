@@ -159,7 +159,10 @@ def train_single_model(
         model = AttentionFusionBaselineNetwork(
             dna_input_dim=dims["dna"], rna_input_dim=dims["rna"],
             protein_input_dim=dims["protein"], clinical_input_dim=dims["clinical"],
-            embedding_dim=16, dropout=0.3,
+            hidden_dims=config["model"]["hidden_dims"],
+            embedding_dim=config["model"]["embedding_dim"],
+            clinical_embedding_dim=config["model"]["clinical_embedding_dim"],
+            dropout=config["model"]["dropout"],
         ).to(device)
         criterion = CombinedLoss(lambda_orth=0.0, lambda_var=0.0)
     else:
@@ -251,7 +254,8 @@ def train_5x5_repeated_cv(config: dict) -> dict:
                 train_dataset, val_dataset, test_dataset = prepare_fold_data_3way(data_info, config, train_sub_idx, val_sub_idx, test_idx)
                 train_loader, val_loader, test_loader = build_dataloaders(train_dataset, val_dataset, test_dataset, batch_size=config["training"]["batch_size"])
                 clinical_dim = train_dataset.clinical.shape[1]
-                dims = {"dna": dna_dim, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
+                dna_dim_fold = train_dataset.dna.shape[1]
+                dims = {"dna": dna_dim_fold, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
                 call_seed = sweep_seed * 100 + fold
                 v_ci, _, _, _, v_frob, _ = train_single_model(
                     train_loader, val_loader, test_loader, config, dims,
@@ -354,7 +358,8 @@ def train_5x5_repeated_cv(config: dict) -> dict:
                 train_dataset, val_dataset, test_dataset, batch_size=config["training"]["batch_size"]
             )
             clinical_dim = train_dataset.clinical.shape[1]
-            dims = {"dna": dna_dim, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
+            dna_dim_fold = train_dataset.dna.shape[1]
+            dims = {"dna": dna_dim_fold, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
 
             call_seed = seed * 100 + fold
 
@@ -493,7 +498,7 @@ def train_5x5_repeated_cv(config: dict) -> dict:
         pairwise_results[f"{k1}_vs_{k2}"]["adj_p_val"] = adj_p_values[idx]
 
     # Empirical Power Analysis Curve (using Concat as baseline)
-    power_info = simulate_power_curve(dhof_test_scores, concat_test_scores, save_path=f"{output_dir}/power_curve.png")
+    power_info = simulate_power_curve(dhof_test_scores, concat_test_scores, save_path=f"{output_dir}/power_curve.png", reference_N=len(df))
 
     # Export raw fold scores & bootstrap info
     raw_export = {

@@ -329,11 +329,14 @@ def simulate_power_curve(
     n_simulations: int = 100,
     alpha: float = 0.05,
     save_path: str = None,
+    reference_N: int = 852,
 ) -> dict:
     """
     Simulation-based empirical power analysis under Nadeau & Bengio correction.
     Subsamples paired score differences at varying cohort scale N to determine
     the empirical sample size N_req required for 80% statistical power.
+    We scale the standard deviation of fold differences by sqrt(reference_N / N)
+    to reflect that fold-wise evaluation variance drops as cohort sample size increases.
     """
     if sample_sizes is None:
         sample_sizes = [150, 300, 500, 852, 1200, 2000]
@@ -349,10 +352,13 @@ def simulate_power_curve(
         n_tr = int(0.8 * N)
         n_te = int(0.2 * N)
 
+        # Scale standard deviation inversely with sqrt of cohort scale factor N / reference_N
+        scaled_std = effect_std * np.sqrt(reference_N / N)
+
         rejections = 0
         np.random.seed(42)
         for _ in range(n_simulations):
-            sim_diffs = np.random.normal(loc=effect_mean, scale=effect_std, size=25)
+            sim_diffs = np.random.normal(loc=effect_mean, scale=scaled_std, size=25)
             s_sq = np.var(sim_diffs, ddof=1)
             c_factor = (1.0 / 25) + (float(n_te) / float(n_tr))
             se_c = np.sqrt(c_factor * s_sq)
@@ -363,13 +369,19 @@ def simulate_power_curve(
 
         powers.append(rejections / n_simulations)
 
+    # Check monotonicity in N
+    for idx in range(1, len(powers)):
+        # Allow tiny numerical/simulation fluctuations if any, but assert general upward trend
+        # Or assert strict non-decreasing if seed is fixed. Since seed is fixed per N loop, it should be highly monotonic.
+        assert powers[idx] >= powers[idx - 1] - 1e-7, f"Power is not monotonic: {powers}"
+
     req_n_idx = np.where(np.array(powers) >= 0.80)[0]
     req_n = sample_sizes[req_n_idx[0]] if len(req_n_idx) > 0 else "> 2000"
 
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.plot(sample_sizes, powers, "o-", color="#2196F3", linewidth=2.5, label="Empirical Power")
     ax.axhline(0.80, color="red", linestyle="--", alpha=0.7, label="Target Power (80%)")
-    ax.axvline(852, color="gray", linestyle=":", label="Current Cohort (N=852)")
+    ax.axvline(reference_N, color="gray", linestyle=":", label=f"Current Cohort (N={reference_N})")
     ax.set_xlabel("Sample Size (N Patients)", fontsize=12, fontweight="bold")
     ax.set_ylabel("Statistical Power (1 - β)", fontsize=12, fontweight="bold")
     ax.set_title("Empirical Power Curve (Nadeau-Bengio Resampled Correction)", fontsize=13, fontweight="bold")

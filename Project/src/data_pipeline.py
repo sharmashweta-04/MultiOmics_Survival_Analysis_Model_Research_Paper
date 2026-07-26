@@ -34,20 +34,14 @@ def load_and_separate(data_path: str, config: dict) -> dict:
         raise ValueError(f"Dataset must contain '{time_col}' and '{event_col}' columns!")
 
     mutation_cols = [c for c in df.columns if c.startswith(prefixes["mutation"])]
-    valid_mutation_cols = []
-    for col in mutation_cols:
-        val_series = df[col].dropna()
-        if len(val_series) > 0 and (val_series != 0).sum() >= 1:
-            valid_mutation_cols.append(col)
-
     modality_cols = {
         "rna":      [c for c in df.columns if c.startswith(prefixes["rna"])],
         "cn":       [c for c in df.columns if c.startswith(prefixes["cn"])],
-        "mutation": valid_mutation_cols,
+        "mutation": mutation_cols,
         "protein":  [c for c in df.columns if c.startswith(prefixes["protein"])],
     }
 
-    print("[DATA] Real TCGA Dataset Loaded & Filtered:", flush=True)
+    print("[DATA] Real TCGA Dataset Loaded:", flush=True)
     print(f"  Total samples: {len(df)}", flush=True)
     for name, cols in modality_cols.items():
         print(f"  {name:>10s}: {len(cols)} features", flush=True)
@@ -214,11 +208,23 @@ def prepare_fold_data_3way(
     time_col = data_info["time_col"]
 
     train_arrays, val_arrays, test_arrays = {}, {}, {}
+    
+    # Filter mutation columns strictly on train_idx
+    mutation_cols = modality_cols.get("mutation", [])
+    valid_mutation_cols = []
+    if len(mutation_cols) > 0:
+        train_df_mut = df.iloc[train_idx][mutation_cols]
+        for col in mutation_cols:
+            val_series = train_df_mut[col].dropna()
+            if len(val_series) > 0 and (val_series != 0).sum() >= 1:
+                valid_mutation_cols.append(col)
+                
     for mod, cols in modality_cols.items():
-        if len(cols) > 0:
-            train_arrays[mod] = df.iloc[train_idx][cols].values.astype(np.float32)
-            val_arrays[mod] = df.iloc[val_idx][cols].values.astype(np.float32)
-            test_arrays[mod] = df.iloc[test_idx][cols].values.astype(np.float32)
+        use_cols = valid_mutation_cols if mod == "mutation" else cols
+        if len(use_cols) > 0:
+            train_arrays[mod] = df.iloc[train_idx][use_cols].values.astype(np.float32)
+            val_arrays[mod] = df.iloc[val_idx][use_cols].values.astype(np.float32)
+            test_arrays[mod] = df.iloc[test_idx][use_cols].values.astype(np.float32)
         else:
             train_arrays[mod] = np.zeros((len(train_idx), 1), dtype=np.float32)
             val_arrays[mod] = np.zeros((len(val_idx), 1), dtype=np.float32)

@@ -263,14 +263,43 @@ class AttentionFusionBaselineNetwork(nn.Module):
         rna_input_dim: int,
         protein_input_dim: int,
         clinical_input_dim: int,
-        embedding_dim: int = 32,
+        hidden_dims: list = None,
+        embedding_dim: int = 16,
+        clinical_embedding_dim: int = 8,
         dropout: float = 0.3,
     ):
         super().__init__()
-        self.dna_enc = nn.Linear(dna_input_dim, embedding_dim)
-        self.rna_enc = nn.Linear(rna_input_dim, embedding_dim)
-        self.prot_enc = nn.Linear(protein_input_dim, embedding_dim)
-        self.clin_enc = nn.Linear(clinical_input_dim, embedding_dim)
+        if hidden_dims is None:
+            hidden_dims = [64, 32]
+
+        self.dna_enc = ModalityEncoder(
+            input_dim=dna_input_dim,
+            hidden_dims=hidden_dims,
+            embedding_dim=embedding_dim,
+            dropout=dropout,
+        )
+        self.rna_enc = ModalityEncoder(
+            input_dim=rna_input_dim,
+            hidden_dims=hidden_dims,
+            embedding_dim=embedding_dim,
+            dropout=dropout,
+        )
+        self.prot_enc = ModalityEncoder(
+            input_dim=protein_input_dim,
+            hidden_dims=hidden_dims,
+            embedding_dim=embedding_dim,
+            dropout=dropout,
+        )
+        self.clin_enc = ClinicalEncoder(
+            input_dim=clinical_input_dim,
+            embedding_dim=clinical_embedding_dim,
+            dropout=dropout,
+        )
+
+        # In DHOF: Clinical embedding is clinical_embedding_dim, others are embedding_dim.
+        # Since self-attention expects the same embed_dim across sequence items, we project the clinical embedding
+        # from clinical_embedding_dim to embedding_dim.
+        self.clin_proj = nn.Linear(clinical_embedding_dim, embedding_dim) if clinical_embedding_dim != embedding_dim else nn.Identity()
 
         self.attn = nn.MultiheadAttention(embed_dim=embedding_dim, num_heads=4, batch_first=True, dropout=dropout)
         self.head = nn.Sequential(
@@ -290,7 +319,9 @@ class AttentionFusionBaselineNetwork(nn.Module):
         z_d = self.dna_enc(dna).unsqueeze(1)
         z_r = self.rna_enc(rna).unsqueeze(1)
         z_p = self.prot_enc(protein).unsqueeze(1)
-        z_c = self.clin_enc(clinical).unsqueeze(1)
+        
+        z_c_raw = self.clin_enc(clinical)
+        z_c = self.clin_proj(z_c_raw).unsqueeze(1)
 
         seq = torch.cat([z_d, z_r, z_p, z_c], dim=1)  # [B, 4, D]
         attn_out, _ = self.attn(seq, seq, seq)

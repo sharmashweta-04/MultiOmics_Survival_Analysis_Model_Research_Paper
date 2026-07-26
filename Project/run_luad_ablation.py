@@ -59,7 +59,8 @@ def run_ablation():
                     train_dataset, val_dataset, test_dataset, batch_size=config["training"]["batch_size"]
                 )
                 clinical_dim = train_dataset.clinical.shape[1]
-                dims = {"dna": dna_dim, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
+                dna_dim_fold = train_dataset.dna.shape[1]
+                dims = {"dna": dna_dim_fold, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
                 
                 call_seed = seed * 100 + fold
                 
