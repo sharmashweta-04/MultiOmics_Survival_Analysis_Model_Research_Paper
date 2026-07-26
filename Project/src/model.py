@@ -156,11 +156,16 @@ class OrthogonalFusionNetwork(nn.Module):
         rna: torch.Tensor,
         protein: torch.Tensor,
         clinical: torch.Tensor,
+        has_protein: torch.Tensor = None,
+        strategy: str = "zero_impute",
     ) -> dict:
         z_dna = self.dna_encoder(dna)
         z_rna = self.rna_encoder(rna)
         z_protein = self.protein_encoder(protein)
         z_clinical = self.clinical_encoder(clinical)
+
+        if strategy == "mask_aware" and has_protein is not None:
+            z_protein = z_protein * has_protein.unsqueeze(1)
 
         z_fused = torch.cat([z_dna, z_rna, z_protein, z_clinical], dim=1)
         hazard = self.fusion_head(z_fused)

@@ -1,0 +1,27 @@
+# ── Python cache ────────────────────────────────────────────────────────────
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ── Virtual environments ─────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+
+# ── PyTorch checkpoints (large binaries; regenerate via train script) ────────
+*.pt
+*.pth
+checkpoints/
+
+# ── Transient output directories ─────────────────────────────────────────────
+results_smoke_test/
+
+# ── IDE / OS artefacts ───────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# ── Jupyter ──────────────────────────────────────────────────────────────────
+.ipynb_checkpoints/

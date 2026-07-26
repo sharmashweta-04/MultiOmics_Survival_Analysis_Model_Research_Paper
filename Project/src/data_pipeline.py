@@ -168,6 +168,7 @@ class MultiOmicsDataset(Dataset):
         clinical_features: np.ndarray,
         events: np.ndarray,
         times: np.ndarray,
+        has_protein: np.ndarray = None,
     ):
         self.dna = torch.tensor(dna_features, dtype=torch.float32)
         self.rna = torch.tensor(rna_features, dtype=torch.float32)
@@ -175,6 +176,10 @@ class MultiOmicsDataset(Dataset):
         self.clinical = torch.tensor(clinical_features, dtype=torch.float32)
         self.events = torch.tensor(events, dtype=torch.float32)
         self.times = torch.tensor(times, dtype=torch.float32)
+        if has_protein is None:
+            self.has_protein = torch.tensor((np.abs(protein_features).sum(axis=1) > 1e-7).astype(np.float32))
+        else:
+            self.has_protein = torch.tensor(has_protein, dtype=torch.float32)
 
     def __len__(self) -> int:
         return len(self.events)
@@ -187,6 +192,7 @@ class MultiOmicsDataset(Dataset):
             "clinical": self.clinical[idx],
             "event": self.events[idx],
             "time": self.times[idx],
+            "has_protein": self.has_protein[idx],
         }
 
 

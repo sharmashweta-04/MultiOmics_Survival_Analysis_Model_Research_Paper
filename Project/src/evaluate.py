@@ -5,7 +5,9 @@ simulation-based power curve analysis, biological interpretability, and baseline
 for real multi-omics survival analysis.
 """
 
+import os
 import numpy as np
+import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -57,18 +59,24 @@ def concordance_index_fast(
 # ==============================================================================
 
 @torch.no_grad()
-def predict(model, dataloader, device) -> dict:
+def predict(model, dataloader, device, strategy="zero_impute") -> dict:
     model.eval()
     all_hazard, all_times, all_events = [], [], []
     all_embeddings = [[], [], []]
+
+    from .model import OrthogonalFusionNetwork
 
     for batch in dataloader:
         dna = batch["dna"].to(device)
         rna = batch["rna"].to(device)
         protein = batch["protein"].to(device)
         clinical = batch["clinical"].to(device)
+        has_protein = batch["has_protein"].to(device) if "has_protein" in batch else None
 
-        output = model(dna, rna, protein, clinical)
+        if isinstance(model, OrthogonalFusionNetwork):
+            output = model(dna, rna, protein, clinical, has_protein=has_protein, strategy=strategy)
+        else:
+            output = model(dna, rna, protein, clinical)
 
         all_hazard.append(output["hazard"].cpu().numpy())
         all_times.append(batch["time"].numpy())
@@ -450,3 +458,170 @@ def plot_feature_importance(
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
         print(f"  [SAVED] Feature importance plot -> {save_path}")
     plt.close(fig)
+
+
+# ==============================================================================
+# 9. Bootstrap Confidence Interval for C-index
+# ==============================================================================
+
+def bootstrap_cindex_ci(
+    times: np.ndarray,
+    events: np.ndarray,
+    risk_scores: np.ndarray,
+    n_bootstrap: int = 1000,
+    ci: float = 0.95,
+) -> tuple:
+    """
+    Computes a bootstrap confidence interval on the concordance index
+    by resampling patients with replacement n_bootstrap times.
+    """
+    n = len(times)
+    boot_scores = []
+    # Using numpy's default random number generator with seed 42 for reproducibility
+    rng = np.random.default_rng(42)
+    for _ in range(n_bootstrap):
+        idx = rng.choice(n, size=n, replace=True)
+        # Avoid issues where all resampled events are 0/1 or all times are identical
+        if len(np.unique(events[idx])) > 1 and len(np.unique(times[idx])) > 1:
+            boot_scores.append(concordance_index_fast(risk_scores[idx], times[idx], events[idx]))
+        else:
+            boot_scores.append(0.5)
+    
+    alpha = 1.0 - ci
+    lower = np.percentile(boot_scores, 100 * (alpha / 2.0))
+    upper = np.percentile(boot_scores, 100 * (1.0 - alpha / 2.0))
+    return float(lower), float(upper)
+
+
+# ==============================================================================
+# 10. Feature Importance Report (gradient attribution, CSV + bar charts)
+# ==============================================================================
+
+def generate_feature_importance_report(
+    model,
+    dataloader,
+    feature_names_dict: dict,
+    output_dir: str,
+    top_k: int = 20,
+    device=None,
+) -> dict:
+    """
+    Compute gradient-based feature attribution over the full dataloader,
+    map importance arrays back to real feature names, save per-modality
+    CSVs and horizontal bar-chart PNGs.
+
+    Parameters
+    ----------
+    model : OrthogonalFusionNetwork  (must have compute_feature_importance)
+    dataloader : DataLoader
+    feature_names_dict : dict with keys 'dna', 'rna', 'protein'
+        Each value is a list of column name strings.
+    output_dir : str  – directory where CSV/PNG files are written
+    top_k : int – number of top features shown in the bar chart (default 20)
+    device : torch.device | None
+
+    Returns
+    -------
+    dict  with keys 'dna', 'rna', 'protein', each a DataFrame
+    """
+    if device is None:
+        device = next(model.parameters()).device
+
+    ensure_dir(output_dir)
+
+    # Accumulate |grad| sums and sample counts across all batches
+    dna_grad_sum = None
+    rna_grad_sum = None
+    protein_grad_sum = None
+    n_samples = 0
+
+    model.eval()  # BN in eval mode so stats are stable
+
+    for batch in dataloader:
+        dna_b    = batch["dna"].to(device).detach().requires_grad_(True)
+        rna_b    = batch["rna"].to(device).detach().requires_grad_(True)
+        protein_b = batch["protein"].to(device).detach().requires_grad_(True)
+        clinical_b = batch["clinical"].to(device)
+
+        # Enable grad even though model is in eval mode
+        with torch.enable_grad():
+            output = model(dna_b, rna_b, protein_b, clinical_b)
+            # Sum hazard scores so backward gives per-feature gradients
+            output["hazard"].sum().backward()
+
+        batch_size = dna_b.shape[0]
+        n_samples += batch_size
+
+        # Accumulate |grad| sums (sum over samples in batch, NOT mean)
+        if dna_grad_sum is None:
+            dna_grad_sum     = dna_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+            rna_grad_sum     = rna_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+            protein_grad_sum = protein_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+        else:
+            dna_grad_sum     += dna_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+            rna_grad_sum     += rna_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+            protein_grad_sum += protein_b.grad.abs().sum(dim=0).detach().cpu().numpy()
+
+    # Average over all patients
+    dna_importance     = dna_grad_sum / max(n_samples, 1)
+    rna_importance     = rna_grad_sum / max(n_samples, 1)
+    protein_importance = protein_grad_sum / max(n_samples, 1)
+
+    modality_map = {
+        "dna":     (dna_importance,     feature_names_dict.get("dna", []),     "top_genes_dna.csv",   "feature_importance_dna.png"),
+        "rna":     (rna_importance,     feature_names_dict.get("rna", []),     "top_genes_rna.csv",   "feature_importance_rna.png"),
+        "protein": (protein_importance, feature_names_dict.get("protein", []), "top_proteins.csv",    "feature_importance_protein.png"),
+    }
+
+    results = {}
+
+    for mod_key, (importance, names, csv_fname, png_fname) in modality_map.items():
+        n_feats = len(importance)
+        # Truncate or pad names list to match actual feature dimension
+        if len(names) > n_feats:
+            names = names[:n_feats]
+        elif len(names) < n_feats:
+            names = names + [f"{mod_key}_feat_{i}" for i in range(len(names), n_feats)]
+
+        df = pd.DataFrame({
+            "feature_name": names,
+            "mean_abs_gradient": importance,
+        })
+        df = df.sort_values("mean_abs_gradient", ascending=False).reset_index(drop=True)
+        df["rank"] = df.index + 1
+
+        # Save full CSV
+        csv_path = os.path.join(output_dir, csv_fname)
+        df.to_csv(csv_path, index=False)
+        print(f"  [SAVED] Feature importance CSV -> {csv_path}")
+
+        # Plot top-k horizontal bar chart
+        top_df = df.head(top_k)
+        fig, ax = plt.subplots(figsize=(10, max(4, top_k * 0.4)))
+        colors = plt.cm.viridis_r(np.linspace(0.15, 0.85, len(top_df)))
+        bars = ax.barh(
+            top_df["feature_name"][::-1],
+            top_df["mean_abs_gradient"][::-1],
+            color=colors,
+            edgecolor="white",
+            linewidth=0.5,
+        )
+        ax.set_xlabel("Mean |Gradient| (Hazard w.r.t. Input)", fontsize=12, fontweight="bold")
+        ax.set_title(
+            f"Top {top_k} Feature Drivers — {mod_key.upper()} Modality\n"
+            f"(Gradient Attribution, Averaged Over All Test Patients)",
+            fontsize=13, fontweight="bold",
+        )
+        ax.grid(axis="x", alpha=0.3)
+        ax.spines[["top", "right"]].set_visible(False)
+        plt.tight_layout()
+
+        png_path = os.path.join(output_dir, png_fname)
+        fig.savefig(png_path, dpi=150, bbox_inches="tight")
+        plt.close(fig)
+        print(f"  [SAVED] Feature importance chart -> {png_path}")
+
+        results[mod_key] = df
+
+    return results
+
