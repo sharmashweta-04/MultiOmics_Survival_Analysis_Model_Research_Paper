@@ -1,0 +1,55 @@
+# ==============================================================================
+# Multi-Omics Deep Survival Analysis — Default Configuration
+# ==============================================================================
+
+data:
+  data_path: "../BRCA_Dataset/brca_tcga_pancan_real_survival.csv"
+  random_seed: 42
+
+  # Modality column prefixes
+  modality_prefixes:
+    rna: "rs_"
+    cn: "cn_"
+    mutation: "mu_"
+    protein: "pp_"
+
+  # Clinical columns
+  clinical_columns:
+    - "PR.Status"
+    - "ER.Status"
+    - "HER2.Final.Status"
+    - "histological.type"
+
+  # Target event column (0 = censored/alive, 1 = event/dead)
+  event_column: "vital.status"
+  time_column: "time"
+
+model:
+  # Compact embedding dimensions for small-sample stability (~80k total params)
+  embedding_dim: 16
+  clinical_embedding_dim: 8
+  hidden_dims: [64, 32]
+  dropout: 0.3
+  fusion_hidden: 32
+
+training:
+  epochs: 200
+  batch_size: 64
+  learning_rate: 0.001
+  weight_decay: 1.0e-3  # Strong L2 regularization
+
+  # Loss weights
+  lambda_orth: 1.0
+  lambda_var: 0.1
+
+  patience: 20
+  n_folds: 5
+
+  scheduler:
+    factor: 0.5
+    patience: 10
+    min_lr: 1.0e-6
+
+evaluation:
+  n_risk_groups: 3
+  output_dir: "results"

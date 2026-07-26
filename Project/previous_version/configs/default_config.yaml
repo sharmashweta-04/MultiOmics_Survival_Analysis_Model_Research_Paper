@@ -1,0 +1,73 @@
+# ==============================================================================
+# Multi-Omics Deep Survival Analysis — Default Configuration
+# ==============================================================================
+
+data:
+  data_path: "../BRCA_Dataset/brca_data_w_subtypes.csv"
+  test_size: 0.15
+  val_size: 0.15
+  random_seed: 42
+
+  # Modality column prefixes
+  modality_prefixes:
+    rna: "rs_"
+    cn: "cn_"
+    mutation: "mu_"
+    protein: "pp_"
+
+  # Clinical columns
+  clinical_columns:
+    - "PR.Status"
+    - "ER.Status"
+    - "HER2.Final.Status"
+    - "histological.type"
+
+  event_column: "vital.status"
+
+  # Survival time simulation parameters (Weibull distribution)
+  survival_sim:
+    shape_alive: 1.5       # Weibull shape for censored patients (alive)
+    scale_alive: 60.0      # Weibull scale for censored (months)
+    shape_dead: 1.0        # Weibull shape for uncensored patients (dead)
+    scale_dead: 30.0       # Weibull scale for uncensored (months)
+
+model:
+  # Shared embedding dimension for all modality encoders
+  embedding_dim: 64
+
+  # Hidden layer dimensions (input → h1 → h2 → h3 → embedding_dim)
+  hidden_dims: [512, 256, 128]
+
+  # Dropout rate in each encoder block
+  dropout: 0.3
+
+  # Fusion head hidden dimension
+  fusion_hidden: 64
+
+training:
+  epochs: 200
+  batch_size: 64
+  learning_rate: 0.001
+  weight_decay: 1.0e-4
+
+  # Orthogonality penalty weight (lambda)
+  lambda_orth: 0.1
+
+  # Early stopping patience (epochs without C-index improvement)
+  patience: 20
+
+  # Number of cross-validation folds
+  n_folds: 5
+
+  # Learning rate scheduler
+  scheduler:
+    factor: 0.5
+    patience: 10
+    min_lr: 1.0e-6
+
+evaluation:
+  # Number of risk groups for Kaplan-Meier stratification
+  n_risk_groups: 3
+
+  # Output directory for plots and results
+  output_dir: "results"
