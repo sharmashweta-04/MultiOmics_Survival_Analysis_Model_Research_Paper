@@ -219,7 +219,7 @@ python scripts/generate_readme_tables.py
 
 ## Data
 
-TCGA-BRCA (`N` = 852, 119 events; `verified` against cBioPortal `brca_tcga_pan_can_atlas_2018`, `mu_` rebuilt from official MAF; `brca_tcga_pancan_real_survival_OLD.csv` is superseded) and TCGA-LUAD (`N` = 507, 183 events; `unverified`, best 5-field clinical match `4/507 = 0.79%`) CSVs are stored in `../data/`.
+TCGA-BRCA (`N` = 852, 119 events; `verified` against cBioPortal `brca_tcga_pan_can_atlas_2018`, `mu_` rebuilt from official MAF; `brca_tcga_pancan_real_survival_OLD.csv` is superseded) and TCGA-LUAD (`N` = 507, 183 events; `unverified`, best 4-field clinical match `449/507 = 88.56%` vs `luad_tcga`, `HER2.Final.Status` unidentified) CSVs are stored in `../data/`.
 See [`DATA_PROVENANCE.md`](DATA_PROVENANCE.md) for column prefix counts (`rs_`, `cn_`, `mu_`, `pp_`), clinical renames, inferred data types, and provenance details.
 
 ---

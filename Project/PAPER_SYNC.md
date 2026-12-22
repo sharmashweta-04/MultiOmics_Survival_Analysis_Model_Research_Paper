@@ -89,5 +89,5 @@ All numbers below are generated directly from `results/raw_scores.json` (TCGA-BR
   - *Protein (`pp_`)*: median-impute any NaNs using train medians; fit `StandardScaler` on train and transform train/val/test; clip to `[-5, 5]`.
 - **Clinical features (`clinical_rename` + `encode_clinical_split`):**
   - *BRCA:* `age` (numeric: train-median imputation + train-fit `StandardScaler`), `pam50_subtype`, `stage`, `t_stage` (categorical: train-mode imputation + `OneHotEncoder(handle_unknown="ignore")`).
-  - *LUAD:* `age` (numeric: train-median imputation + train-fit `StandardScaler`), `stage`, `sex`, `histology` (categorical: train-mode imputation + `OneHotEncoder(handle_unknown="ignore")`).
+  - *LUAD:* `clinical_numeric_1` (unidentified numeric variable (0 to 154); train-median imputation + train-fit `StandardScaler`), `stage`, `sex`, `histology` (categorical: train-mode imputation + `OneHotEncoder(handle_unknown="ignore")`).
 - **LUAD protein handling:** `configs/luad_config.yaml` sets `missing_modality_strategy: mask_aware`. `MultiOmicsDataset` sets `has_protein = (|protein|.sum(axis=1) > 1e-7)`, which is `0` for all 507 LUAD samples. In `OrthogonalFusionNetwork.forward`, `z_protein` is multiplied by `has_protein`, and in `OrthogonalityLoss` / `VariancePreservationLoss`, protein pairs/terms are skipped when fewer than 2 samples have `has_protein > 0.5`.

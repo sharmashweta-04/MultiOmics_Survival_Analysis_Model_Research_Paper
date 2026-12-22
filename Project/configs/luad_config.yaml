@@ -17,15 +17,15 @@ data:
   clinical_rename:
     PR.Status: "stage"
     ER.Status: "sex"
-    HER2.Final.Status: "age"
+    HER2.Final.Status: "clinical_numeric_1"  # unidentified numeric variable (0 to 154)
     histological.type: "histology"
   clinical_columns:
     - "stage"
     - "sex"
-    - "age"
+    - "clinical_numeric_1"
     - "histology"
   clinical_numeric:
-    - "age"
+    - "clinical_numeric_1"
 
   # Target event column (0 = censored/alive, 1 = event/dead)
   event_column: "vital.status"
