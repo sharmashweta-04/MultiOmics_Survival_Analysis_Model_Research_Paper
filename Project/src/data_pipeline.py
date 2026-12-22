@@ -26,7 +26,10 @@ def load_and_separate(data_path: str, config: dict) -> dict:
     """
     df = pd.read_csv(data_path)
     prefixes = config["data"]["modality_prefixes"]
-    clinical_cols = config["data"]["clinical_columns"]
+    clinical_rename = config["data"].get("clinical_rename", {})
+    if clinical_rename:
+        df = df.rename(columns=clinical_rename)
+    clinical_cols = [clinical_rename.get(c, c) for c in config["data"]["clinical_columns"]]
     event_col = config["data"]["event_column"]
     time_col = config["data"]["time_column"]
 
@@ -67,26 +70,42 @@ def encode_clinical_split(
     train_idx: np.ndarray,
     val_idx: np.ndarray,
     test_idx: np.ndarray,
+    numeric_cols: list = None,
 ) -> tuple:
-    train_clinical = df.iloc[train_idx][clinical_cols].copy()
-    val_clinical = df.iloc[val_idx][clinical_cols].copy()
-    test_clinical = df.iloc[test_idx][clinical_cols].copy()
+    numeric_set = set(numeric_cols or [])
+    num_cols = [c for c in clinical_cols if c in numeric_set]
+    cat_cols = [c for c in clinical_cols if c not in numeric_set]
 
-    for col in clinical_cols:
-        train_mode = train_clinical[col].mode()[0] if len(train_clinical[col].mode()) > 0 else "Unknown"
-        train_clinical[col] = train_clinical[col].fillna(train_mode).astype(str)
-        val_clinical[col] = val_clinical[col].fillna(train_mode).astype(str)
-        test_clinical[col] = test_clinical[col].fillna(train_mode).astype(str)
+    parts_tr, parts_va, parts_te = [], [], []
 
-    ohe = OneHotEncoder(sparse_output=False, handle_unknown="ignore")
-    train_encoded = ohe.fit_transform(train_clinical)
-    val_encoded = ohe.transform(val_clinical)
-    test_encoded = ohe.transform(test_clinical)
+    if num_cols:
+        tr_num = df.iloc[train_idx][num_cols].apply(pd.to_numeric, errors="coerce")
+        va_num = df.iloc[val_idx][num_cols].apply(pd.to_numeric, errors="coerce")
+        te_num = df.iloc[test_idx][num_cols].apply(pd.to_numeric, errors="coerce")
+        medians = tr_num.median().fillna(0.0)
+        scaler = StandardScaler()
+        parts_tr.append(scaler.fit_transform(tr_num.fillna(medians).values))
+        parts_va.append(scaler.transform(va_num.fillna(medians).values))
+        parts_te.append(scaler.transform(te_num.fillna(medians).values))
+
+    if cat_cols:
+        tr_cat = df.iloc[train_idx][cat_cols].copy()
+        va_cat = df.iloc[val_idx][cat_cols].copy()
+        te_cat = df.iloc[test_idx][cat_cols].copy()
+        for col in cat_cols:
+            train_mode = tr_cat[col].mode()[0] if len(tr_cat[col].mode()) > 0 else "Unknown"
+            tr_cat[col] = tr_cat[col].fillna(train_mode).astype(str)
+            va_cat[col] = va_cat[col].fillna(train_mode).astype(str)
+            te_cat[col] = te_cat[col].fillna(train_mode).astype(str)
+        ohe = OneHotEncoder(sparse_output=False, handle_unknown="ignore")
+        parts_tr.append(ohe.fit_transform(tr_cat))
+        parts_va.append(ohe.transform(va_cat))
+        parts_te.append(ohe.transform(te_cat))
 
     return (
-        train_encoded.astype(np.float32),
-        val_encoded.astype(np.float32),
-        test_encoded.astype(np.float32),
+        np.hstack(parts_tr).astype(np.float32),
+        np.hstack(parts_va).astype(np.float32),
+        np.hstack(parts_te).astype(np.float32),
     )
 
 
@@ -234,12 +253,23 @@ def prepare_fold_data_3way(
         train_arrays, val_arrays, test_arrays
     )
 
+    nonneg_rna = (train_arrays["rna"] >= 0).all(axis=0)
+    if np.any(nonneg_rna):
+        for arr_dict in (train_arrays, val_arrays, test_arrays):
+            arr_dict["rna"][:, nonneg_rna] = np.log2(np.maximum(arr_dict["rna"][:, nonneg_rna], 0.0) + 1.0)
+
     train_arrays, val_arrays, test_arrays, _ = standardize_modalities(
         train_arrays, val_arrays, test_arrays, continuous_modalities=["rna", "protein"]
     )
 
+    for mod in ("rna", "protein"):
+        train_arrays[mod] = np.clip(train_arrays[mod], -5.0, 5.0)
+        val_arrays[mod] = np.clip(val_arrays[mod], -5.0, 5.0)
+        test_arrays[mod] = np.clip(test_arrays[mod], -5.0, 5.0)
+
     train_clinical, val_clinical, test_clinical = encode_clinical_split(
-        df, clinical_cols, train_idx, val_idx, test_idx
+        df, clinical_cols, train_idx, val_idx, test_idx,
+        numeric_cols=config["data"].get("clinical_numeric", []),
     )
 
     train_dna = np.concatenate([train_arrays["cn"], train_arrays["mutation"]], axis=1)

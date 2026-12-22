@@ -3,7 +3,7 @@
 # ==============================================================================
 
 data:
-  data_path: "../BRCA_Dataset/luad_tcga_pancan_real_survival.csv"
+  data_path: "../data/luad_tcga_pancan_real_survival.csv"
   random_seed: 42
 
   # Modality column prefixes
@@ -13,12 +13,19 @@ data:
     mutation: "mu_"
     protein: "pp_"
 
-  # Clinical columns
+  # Clinical columns (renamed from mislabeled CSV headers)
+  clinical_rename:
+    PR.Status: "stage"
+    ER.Status: "sex"
+    HER2.Final.Status: "age"
+    histological.type: "histology"
   clinical_columns:
-    - "PR.Status"
-    - "ER.Status"
-    - "HER2.Final.Status"
-    - "histological.type"
+    - "stage"
+    - "sex"
+    - "age"
+    - "histology"
+  clinical_numeric:
+    - "age"
 
   # Target event column (0 = censored/alive, 1 = event/dead)
   event_column: "vital.status"
@@ -30,6 +37,7 @@ model:
   hidden_dims: [64, 32]
   dropout: 0.3
   fusion_hidden: 32
+  missing_modality_strategy: "mask_aware"
 
 training:
   epochs: 200

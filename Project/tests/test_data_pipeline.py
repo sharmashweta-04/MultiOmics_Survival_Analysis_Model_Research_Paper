@@ -179,3 +179,50 @@ def test_mutation_leakage():
         except Exception:
             pass
 
+
+def test_clinical_rename_and_numeric_encoding():
+    data = {
+        "time": [10, 20, 30, 40, 50],
+        "vital.status": [1, 0, 1, 0, 1],
+        "rs_rna1": [0.0, 10.0, 20.0, 30.0, 40.0],
+        "cn_copy1": [0.5, -0.5, 0.0, 0.1, -0.1],
+        "mu_mut1": [0, 1, 0, 1, 0],
+        "pp_prot1": [1.2, 0.8, 1.5, 1.0, 1.1],
+        "PR.Status": [40.0, 50.0, 60.0, np.nan, 70.0],
+        "ER.Status": ["A", "B", "A", np.nan, "B"],
+    }
+    df = pd.DataFrame(data)
+    config = {
+        "data": {
+            "modality_prefixes": {"rna": "rs_", "cn": "cn_", "mutation": "mu_", "protein": "pp_"},
+            "clinical_rename": {"PR.Status": "age", "ER.Status": "subtype"},
+            "clinical_columns": ["age", "subtype"],
+            "clinical_numeric": ["age"],
+            "event_column": "vital.status",
+            "time_column": "time",
+        }
+    }
+
+    import tempfile, os
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        df.to_csv(tmp.name, index=False)
+        tmp_name = tmp.name
+
+    try:
+        data_info = load_and_separate(tmp_name, config=config)
+        assert data_info["clinical_cols"] == ["age", "subtype"]
+        assert "age" in data_info["df"].columns
+        tr_enc, va_enc, te_enc = encode_clinical_split(
+            data_info["df"], ["age", "subtype"],
+            np.array([0, 1, 2]), np.array([3]), np.array([4]),
+            numeric_cols=["age"],
+        )
+        # 1 numeric col (age) + 2 one-hot cols (A, B) = 3
+        assert tr_enc.shape == (3, 3)
+        # val age was NaN -> imputed with train median (50.0) -> standardized to 0.0
+        assert np.isclose(va_enc[0, 0], 0.0, atol=1e-6)
+        assert np.isclose(te_enc[0, 0], (70.0 - 50.0) / np.std([40.0, 50.0, 60.0]), atol=1e-5)
+    finally:
+        if os.path.exists(tmp_name):
+            os.remove(tmp_name)
+

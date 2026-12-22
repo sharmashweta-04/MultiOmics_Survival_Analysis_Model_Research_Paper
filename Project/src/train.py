@@ -15,7 +15,11 @@ import argparse
 import numpy as np
 import torch
 
-from .utils import load_config, set_seed, get_device, ensure_dir, print_model_summary
+from sklearn.model_selection import train_test_split
+from sksurv.linear_model import CoxnetSurvivalAnalysis
+from sksurv.ensemble import RandomSurvivalForest
+
+from .utils import load_config, set_seed, get_device, ensure_dir
 from .data_pipeline import (
     load_and_separate, prepare_fold_data_3way, build_dataloaders,
     get_kfold_splitter, print_data_summary,
@@ -26,12 +30,9 @@ from .evaluate import (
     concordance_index_fast, predict, plot_kaplan_meier,
     plot_orthogonality_heatmap, nadeau_bengio_corrected_ttest,
     holm_bonferroni_correction, compute_frobenius_norm,
-    plot_sensitivity_analysis, plot_feature_importance,
-    simulate_power_curve, bootstrap_cindex_ci,
+    plot_sensitivity_analysis, bootstrap_cindex_ci,
     generate_feature_importance_report,
 )
-from sksurv.linear_model import CoxnetSurvivalAnalysis
-from sksurv.ensemble import RandomSurvivalForest
 
 
 def get_flat_features_and_targets(dataset):
@@ -153,7 +154,7 @@ def train_single_model(
 
     if model_type == "concat":
         total_dim = dims["dna"] + dims["rna"] + dims["protein"] + dims["clinical"]
-        model = ConcatBaselineNetwork(total_input_dim=total_dim, dropout=0.3).to(device)
+        model = ConcatBaselineNetwork(total_input_dim=total_dim, dropout=config["model"]["dropout"]).to(device)
         criterion = CombinedLoss(lambda_orth=0.0, lambda_var=0.0)
     elif model_type == "attn":
         model = AttentionFusionBaselineNetwork(
@@ -169,7 +170,11 @@ def train_single_model(
         model = build_model(config, dna_dim=dims["dna"], rna_dim=dims["rna"], protein_dim=dims["protein"], clinical_dim=dims["clinical"]).to(device)
         criterion = CombinedLoss(lambda_orth=lambda_orth, lambda_var=lambda_var)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-3)
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=float(config["training"]["learning_rate"]),
+        weight_decay=float(config["training"]["weight_decay"]),
+    )
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="max",
         factor=config["training"]["scheduler"]["factor"],
@@ -228,89 +233,16 @@ def train_5x5_repeated_cv(config: dict) -> dict:
     rna_dim = len(data_info["modality_cols"]["rna"])
     protein_dim = len(data_info["modality_cols"]["protein"])
 
-    # STEP 1: Zero-Leakage Hyperparameter Sweep on Validation Splits Only
-    print("\n[STEP 1: ZERO-LEAKAGE HYPERPARAMETER SWEEP ON VALIDATION SPLITS ONLY]")
     lambda_grid = [0.0, 0.1, 0.5, 1.0, 2.0]
-    sweep_seeds = [42, 43, 44]
-    val_means, val_stds, frob_means, frob_stds = [], [], [], []
-
-    # Baseline search grids
-    alpha_grid = [0.01, 0.05, 0.1, 0.5, 1.0]
+    alpha_grid = [0.05, 0.1, 0.5, 1.0]
     rsf_grid = [(50, 3), (50, 5), (100, 3), (100, 5), (100, 7)]
-    coxnet_sweep_scores = {alpha: [] for alpha in alpha_grid}
-    rsf_sweep_scores = {params: [] for params in rsf_grid}
+    val_scores_by_lambda = {l_val: [] for l_val in lambda_grid}
+    val_frobs_by_lambda = {l_val: [] for l_val in lambda_grid}
 
-    for l_val in lambda_grid:
-        v_scores, v_frobs = [], []
-        for s_idx, sweep_seed in enumerate(sweep_seeds):
-            config_sweep = dict(config)
-            config_sweep["data"] = dict(config["data"])
-            config_sweep["data"]["random_seed"] = sweep_seed
-            kfold_sweep_s = get_kfold_splitter(config_sweep, events)
-            for fold, (train_val_idx, test_idx) in enumerate(kfold_sweep_s.split(np.zeros(len(df)), events)):
-                n_tv = len(train_val_idx)
-                train_sub_idx = train_val_idx[:int(0.8 * n_tv)]
-                val_sub_idx = train_val_idx[int(0.8 * n_tv):]
-                train_dataset, val_dataset, test_dataset = prepare_fold_data_3way(data_info, config, train_sub_idx, val_sub_idx, test_idx)
-                train_loader, val_loader, test_loader = build_dataloaders(train_dataset, val_dataset, test_dataset, batch_size=config["training"]["batch_size"])
-                clinical_dim = train_dataset.clinical.shape[1]
-                dna_dim_fold = train_dataset.dna.shape[1]
-                dims = {"dna": dna_dim_fold, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
-                call_seed = sweep_seed * 100 + fold
-                v_ci, _, _, _, v_frob, _ = train_single_model(
-                    train_loader, val_loader, test_loader, config, dims,
-                    lambda_orth=l_val, lambda_var=0.1, device=device, model_type="dhof", init_seed=call_seed,
-                )
-                v_scores.append(v_ci)
-                if v_frob is not None:
-                    v_frobs.append(v_frob)
-
-                # Run classical baseline sweeps only once (during the first DHOF lambda pass)
-                if l_val == lambda_grid[0]:
-                    X_tr, y_tr = get_flat_features_and_targets(train_dataset)
-                    X_va, y_va = get_flat_features_and_targets(val_dataset)
-                    for alpha in alpha_grid:
-                        try:
-                            cox = CoxnetSurvivalAnalysis(alphas=[alpha], l1_ratio=0.5)
-                            cox.fit(X_tr, y_tr)
-                            pred_val = cox.predict(X_va)
-                            c_index = concordance_index_fast(pred_val, y_va['Time'], y_va['Status'])
-                            coxnet_sweep_scores[alpha].append(c_index)
-                        except Exception:
-                            coxnet_sweep_scores[alpha].append(0.5)
-                    for n_est, depth in rsf_grid:
-                        try:
-                            rsf = RandomSurvivalForest(n_estimators=n_est, max_depth=depth, random_state=42, n_jobs=-1)
-                            rsf.fit(X_tr, y_tr)
-                            pred_val = rsf.predict(X_va)
-                            c_index = concordance_index_fast(pred_val, y_va['Time'], y_va['Status'])
-                            rsf_sweep_scores[(n_est, depth)].append(c_index)
-                        except Exception:
-                            rsf_sweep_scores[(n_est, depth)].append(0.5)
-
-        val_means.append(np.mean(v_scores))
-        val_stds.append(np.std(v_scores))
-        frob_means.append(np.mean(v_frobs) if v_frobs else float("nan"))
-        frob_stds.append(np.std(v_frobs) if v_frobs else 0.0)
-        print(f"  lambda = {l_val:3.1f} -> Mean Validation C-index = {np.mean(v_scores):.4f} +/- {np.std(v_scores):.4f}")
-
-    best_lambda_idx = np.argmax(val_means)
-    best_lambda = lambda_grid[best_lambda_idx]
-
-    # Baseline selection
-    coxnet_means = {alpha: np.mean(scores) for alpha, scores in coxnet_sweep_scores.items()}
-    best_alpha = max(coxnet_means, key=coxnet_means.get)
-    rsf_means = {params: np.mean(scores) for params, scores in rsf_sweep_scores.items()}
-    best_rsf_params = max(rsf_means, key=rsf_means.get)
-
-    print(f"\n  [HYPERPARAMETER SELECTION] Optimal lambda_orth selected strictly on Validation Split: lambda = {best_lambda}")
-    print(f"  [HYPERPARAMETER SELECTION] Optimal Coxnet alpha selected strictly on Validation Split: alpha = {best_alpha}")
-    print(f"  [HYPERPARAMETER SELECTION] Optimal RSF parameters selected strictly on Validation Split: n_estimators={best_rsf_params[0]}, max_depth={best_rsf_params[1]}")
-    plot_sensitivity_analysis(lambda_grid, val_means, val_stds, frob_means, save_path=f"{output_dir}/sensitivity_analysis.png")
-
-    # STEP 2: 5x5 Repeated Cross-Validation using OPTIMAL parameters
+    # 5x5 Repeated Cross-Validation with per-split validation selection
     seeds = [42, 43, 44, 45, 46]
-    dhof_test_scores, dhof_frobs = [], []
+    dhof_test_scores, dhof_val_scores, chosen_lambdas = [], [], []
+    dhof_frobs, no_orth_frobs, null_frobs = [], [], []
     concat_test_scores = []
     attn_test_scores = []
     no_orth_test_scores = []
@@ -337,7 +269,7 @@ def train_5x5_repeated_cv(config: dict) -> dict:
     }
 
     print(f"\n{'='*85}")
-    print(f"STARTING 5x5 REPEATED CROSS-VALIDATION (25 PAIRED TEST SPLITS WITH OPTIMAL lambda={best_lambda})")
+    print("STARTING 5x5 REPEATED CROSS-VALIDATION (25 PAIRED SPLITS, PER-SPLIT VAL SELECTION)")
     print(f"{'='*85}")
 
     for repeat_idx, seed in enumerate(seeds):
@@ -347,9 +279,10 @@ def train_5x5_repeated_cv(config: dict) -> dict:
         kfold = get_kfold_splitter(config_temp, events)
 
         for fold, (train_val_idx, test_idx) in enumerate(kfold.split(np.zeros(len(df)), events)):
-            n_tv = len(train_val_idx)
-            train_sub_idx = train_val_idx[:int(0.8 * n_tv)]
-            val_sub_idx = train_val_idx[int(0.8 * n_tv):]
+            call_seed = seed * 100 + fold
+            train_sub_idx, val_sub_idx = train_test_split(
+                train_val_idx, test_size=0.2, stratify=events[train_val_idx], random_state=call_seed
+            )
 
             train_dataset, val_dataset, test_dataset = prepare_fold_data_3way(
                 data_info, config, train_sub_idx, val_sub_idx, test_idx
@@ -361,10 +294,34 @@ def train_5x5_repeated_cv(config: dict) -> dict:
             dna_dim_fold = train_dataset.dna.shape[1]
             dims = {"dna": dna_dim_fold, "rna": rna_dim, "protein": protein_dim, "clinical": clinical_dim}
 
-            call_seed = seed * 100 + fold
+            # 1. DHOF per-split lambda_orth sweep (lambda=0 reused as No-Orth ablation)
+            best_val_ci = -1.0
+            chosen_lambda = lambda_grid[0]
+            dhof_cindex, dhof_frob, dhof_res, _dhof_model = None, None, None, None
+            no_orth_cindex, no_orth_frob, no_orth_res = None, None, None
 
-            # 1. Full DHOF
-            best_val_ci, dhof_cindex, dhof_frob, dhof_res, _, _dhof_model = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=best_lambda, lambda_var=0.1, device=device, model_type="dhof", init_seed=call_seed)
+            for l_val in lambda_grid:
+                v_ci, t_ci, t_frob, t_res, v_frob, t_model = train_single_model(
+                    train_loader, val_loader, test_loader, config, dims,
+                    lambda_orth=l_val, lambda_var=0.1, device=device, model_type="dhof", init_seed=call_seed,
+                )
+                val_scores_by_lambda[l_val].append(v_ci)
+                if v_frob is not None:
+                    val_frobs_by_lambda[l_val].append(v_frob)
+
+                if l_val == 0.0:
+                    no_orth_cindex, no_orth_frob, no_orth_res = t_ci, t_frob, t_res
+
+                if v_ci > best_val_ci:
+                    best_val_ci = v_ci
+                    chosen_lambda = l_val
+                    dhof_cindex, dhof_frob, dhof_res = t_ci, t_frob, t_res
+                    _dhof_model = t_model
+
+            # Null Frobenius baseline: permute rows of each modality's test embeddings independently
+            rng = np.random.default_rng(call_seed)
+            perm_embs = [emb[rng.permutation(len(emb))] for emb in dhof_res["embeddings"]]
+            null_frob = compute_frobenius_norm(perm_embs)
 
             # Track best fold for feature importance (zero extra cost — model already trained)
             if dhof_cindex > best_dhof_cindex_ever:
@@ -372,41 +329,49 @@ def train_5x5_repeated_cv(config: dict) -> dict:
                 best_dhof_state_dict = {k: v.cpu() for k, v in _dhof_model.state_dict().items()}
                 best_dhof_test_loader = test_loader
                 best_dhof_dims = dims
+
             # 2. Concat Baseline
             _, concat_cindex, _, concat_res, _, _ = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=0.0, lambda_var=0.0, device=device, model_type="concat", init_seed=call_seed)
             # 3. Attention Fusion Baseline
             _, attn_cindex, _, attn_res, _, _ = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=0.0, lambda_var=0.0, device=device, model_type="attn", init_seed=call_seed)
-            # 4. No-Orth Ablation (lambda=0.0)
-            _, no_orth_cindex, _, no_orth_res, _, _ = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=0.0, lambda_var=0.1, device=device, model_type="dhof", init_seed=call_seed)
-            # 5. No-Var Ablation (lambda_var=0.0)
-            _, no_var_cindex, _, no_var_res, _, _ = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=best_lambda, lambda_var=0.0, device=device, model_type="dhof", init_seed=call_seed)
+            # 4. No-Var Ablation (lambda_var=0.0 at chosen_lambda)
+            _, no_var_cindex, _, no_var_res, _, _ = train_single_model(train_loader, val_loader, test_loader, config, dims, lambda_orth=chosen_lambda, lambda_var=0.0, device=device, model_type="dhof", init_seed=call_seed)
 
-            # 6. Coxnet
+            # 5. Coxnet (alpha selected on validation split only)
             X_tr, y_tr = get_flat_features_and_targets(train_dataset)
+            X_va, y_va = get_flat_features_and_targets(val_dataset)
             X_te, y_te = get_flat_features_and_targets(test_dataset)
-            try:
-                cox = CoxnetSurvivalAnalysis(alphas=[best_alpha], l1_ratio=0.5)
+            best_cox_val, best_cox_model = -1.0, None
+            for alpha in alpha_grid:
+                cox = CoxnetSurvivalAnalysis(alphas=[alpha], l1_ratio=0.5)
                 cox.fit(X_tr, y_tr)
-                cox_pred = cox.predict(X_te)
-                cox_cindex = concordance_index_fast(cox_pred, y_te['Time'], y_te['Status'])
-            except Exception:
-                cox_pred = np.zeros(len(test_dataset))
-                cox_cindex = 0.5
+                v_ci = concordance_index_fast(cox.predict(X_va), y_va['Time'], y_va['Status'])
+                if v_ci > best_cox_val:
+                    best_cox_val = v_ci
+                    best_cox_model = cox
+            cox_pred = best_cox_model.predict(X_te)
+            cox_cindex = concordance_index_fast(cox_pred, y_te['Time'], y_te['Status'])
 
-            # 7. RSF
-            try:
-                rsf = RandomSurvivalForest(n_estimators=best_rsf_params[0], max_depth=best_rsf_params[1], random_state=42, n_jobs=-1)
+            # 6. RSF (params selected on validation split only)
+            best_rsf_val, best_rsf_model = -1.0, None
+            for n_est, depth in rsf_grid:
+                rsf = RandomSurvivalForest(n_estimators=n_est, max_depth=depth, random_state=42, n_jobs=-1)
                 rsf.fit(X_tr, y_tr)
-                rsf_pred = rsf.predict(X_te)
-                rsf_cindex = concordance_index_fast(rsf_pred, y_te['Time'], y_te['Status'])
-            except Exception:
-                rsf_pred = np.zeros(len(test_dataset))
-                rsf_cindex = 0.5
+                v_ci = concordance_index_fast(rsf.predict(X_va), y_va['Time'], y_va['Status'])
+                if v_ci > best_rsf_val:
+                    best_rsf_val = v_ci
+                    best_rsf_model = rsf
+            rsf_pred = best_rsf_model.predict(X_te)
+            rsf_cindex = concordance_index_fast(rsf_pred, y_te['Time'], y_te['Status'])
 
             split_num = repeat_idx * 5 + fold + 1
 
             dhof_test_scores.append(dhof_cindex)
+            dhof_val_scores.append(best_val_ci)
+            chosen_lambdas.append(chosen_lambda)
             dhof_frobs.append(dhof_frob)
+            no_orth_frobs.append(no_orth_frob)
+            null_frobs.append(null_frob)
             concat_test_scores.append(concat_cindex)
             attn_test_scores.append(attn_cindex)
             no_orth_test_scores.append(no_orth_cindex)
@@ -449,25 +414,21 @@ def train_5x5_repeated_cv(config: dict) -> dict:
             )
             logrank_ps.append(km_stats["logrank_p"])
 
-            print(f"  [Split {split_num:02d}/25] DHOF: {dhof_cindex:.4f} | Attn-Fusion: {attn_cindex:.4f} | Concat: {concat_cindex:.4f} | Coxnet: {cox_cindex:.4f} | RSF: {rsf_cindex:.4f}")
+            print(f"  [Split {split_num:02d}/25 | lam={chosen_lambda}] DHOF: {dhof_cindex:.4f} | Attn: {attn_cindex:.4f} | Concat: {concat_cindex:.4f} | Coxnet: {cox_cindex:.4f} | RSF: {rsf_cindex:.4f}")
 
             if split_num == 1:
                 plot_orthogonality_heatmap(dhof_res["embeddings"], save_path=f"{output_dir}/orthogonality_heatmap.png")
 
-    # Compute bootstrap CIs on pooled predictions
-    bootstrap_cis = {}
-    for model_name, data_dict in pooled_data.items():
-        all_p = np.concatenate(data_dict["preds"])
-        all_t = np.concatenate(data_dict["times"])
-        all_e = np.concatenate(data_dict["events"])
-        lower, upper = bootstrap_cindex_ci(all_t, all_e, all_p, n_bootstrap=1000, ci=0.95)
-        bootstrap_cis[model_name] = [lower, upper]
+    plot_sensitivity_analysis(
+        lambda_grid,
+        [np.mean(val_scores_by_lambda[l]) for l in lambda_grid],
+        [np.std(val_scores_by_lambda[l], ddof=1) for l in lambda_grid],
+        [np.mean(val_frobs_by_lambda[l]) if val_frobs_by_lambda[l] else float("nan") for l in lambda_grid],
+        save_path=f"{output_dir}/sensitivity_analysis.png",
+    )
 
-    # Statistical Testing: 21 Pairwise comparisons
-    n_train_samples = int(0.64 * len(df))
-    n_test_samples = int(0.20 * len(df))
-
-    models = {
+    # Compute 2.5th-97.5th percentile intervals over the 25 split scores
+    model_scores_map = {
         "dhof": dhof_test_scores,
         "concat": concat_test_scores,
         "attn": attn_test_scores,
@@ -476,33 +437,44 @@ def train_5x5_repeated_cv(config: dict) -> dict:
         "coxnet": coxnet_test_scores,
         "rsf": rsf_test_scores,
     }
-    keys = list(models.keys())
+    bootstrap_cis = {
+        m: [float(np.percentile(s, 2.5)), float(np.percentile(s, 97.5))]
+        for m, s in model_scores_map.items()
+    }
+
+    # Statistical Testing: 6 Pairwise comparisons (DHOF vs each of the 6 other models)
+    n_train_samples = int(0.64 * len(df))
+    n_test_samples = int(0.20 * len(df))
+
+    baselines = {
+        "concat": concat_test_scores,
+        "attn": attn_test_scores,
+        "no_orth": no_orth_test_scores,
+        "no_var": no_var_test_scores,
+        "coxnet": coxnet_test_scores,
+        "rsf": rsf_test_scores,
+    }
     pairwise_results = {}
     raw_p_values = []
-    comparison_pairs = []
+    comparison_keys = list(baselines.keys())
 
-    for i in range(len(keys)):
-        for j in range(i + 1, len(keys)):
-            k1, k2 = keys[i], keys[j]
-            res = nadeau_bengio_corrected_ttest(
-                models[k1], models[k2],
-                n_train=n_train_samples, n_test=n_test_samples, n_runs=25
-            )
-            pairwise_results[f"{k1}_vs_{k2}"] = res
-            raw_p_values.append(res["p_val"])
-            comparison_pairs.append((k1, k2))
+    for k2 in comparison_keys:
+        res = nadeau_bengio_corrected_ttest(
+            dhof_test_scores, baselines[k2],
+            n_train=n_train_samples, n_test=n_test_samples, n_runs=25
+        )
+        pairwise_results[f"dhof_vs_{k2}"] = res
+        raw_p_values.append(res["p_val"])
 
     adj_p_values = holm_bonferroni_correction(raw_p_values)
-    for idx, pair in enumerate(comparison_pairs):
-        k1, k2 = pair
-        pairwise_results[f"{k1}_vs_{k2}"]["adj_p_val"] = adj_p_values[idx]
-
-    # Empirical Power Analysis Curve (using Concat as baseline)
-    power_info = simulate_power_curve(dhof_test_scores, concat_test_scores, save_path=f"{output_dir}/power_curve.png", reference_N=len(df))
+    for idx, k2 in enumerate(comparison_keys):
+        pairwise_results[f"dhof_vs_{k2}"]["adj_p_val"] = adj_p_values[idx]
 
     # Export raw fold scores & bootstrap info
     raw_export = {
         "dhof_scores": dhof_test_scores,
+        "dhof_val_scores": dhof_val_scores,
+        "chosen_lambdas": chosen_lambdas,
         "attn_scores": attn_test_scores,
         "concat_scores": concat_test_scores,
         "no_orth_scores": no_orth_test_scores,
@@ -510,13 +482,11 @@ def train_5x5_repeated_cv(config: dict) -> dict:
         "coxnet_scores": coxnet_test_scores,
         "rsf_scores": rsf_test_scores,
         "dhof_frobs": [f for f in dhof_frobs if f is not None],
+        "no_orth_frobs": [f for f in no_orth_frobs if f is not None],
+        "null_frobs": [f for f in null_frobs if f is not None],
         "logrank_ps": logrank_ps,
         "median_logrank_p": float(np.median(logrank_ps)),
         "pct_logrank_sig": float(np.mean(np.array(logrank_ps) < 0.05) * 100),
-        "best_lambda": best_lambda,
-        "best_alpha": best_alpha,
-        "best_rsf_params": [int(best_rsf_params[0]), int(best_rsf_params[1])],
-        "power_info": power_info,
         "bootstrap_cis": bootstrap_cis,
         "pairwise_results": pairwise_results,
     }
@@ -525,19 +495,18 @@ def train_5x5_repeated_cv(config: dict) -> dict:
     print(f"\n  [AUDIT TRANSPARENCY] Raw fold scores saved to -> {output_dir}/raw_scores.json")
 
     print(f"\n{'='*85}")
-    print(f"FINAL REPEATED CV BENCHMARKS ({config['data']['data_path']}, lambda={best_lambda})")
+    print(f"FINAL REPEATED CV BENCHMARKS ({config['data']['data_path']})")
     print(f"{'='*85}")
-    print(f"  DHOF (Full):         Mean Test C-index = {np.mean(dhof_test_scores):.4f} +/- {np.std(dhof_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['dhof'][0]:.4f}, {bootstrap_cis['dhof'][1]:.4f}]")
-    print(f"  No-Var Ablation:     Mean Test C-index = {np.mean(no_var_test_scores):.4f} +/- {np.std(no_var_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['no_var'][0]:.4f}, {bootstrap_cis['no_var'][1]:.4f}]")
-    print(f"  Attention Fusion:    Mean Test C-index = {np.mean(attn_test_scores):.4f} +/- {np.std(attn_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['attn'][0]:.4f}, {bootstrap_cis['attn'][1]:.4f}]")
-    print(f"  Naive Concat:        Mean Test C-index = {np.mean(concat_test_scores):.4f} +/- {np.std(concat_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['concat'][0]:.4f}, {bootstrap_cis['concat'][1]:.4f}]")
-    print(f"  No-Orth Ablation:    Mean Test C-index = {np.mean(no_orth_test_scores):.4f} +/- {np.std(no_orth_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['no_orth'][0]:.4f}, {bootstrap_cis['no_orth'][1]:.4f}]")
-    print(f"  Coxnet Baseline:     Mean Test C-index = {np.mean(coxnet_test_scores):.4f} +/- {np.std(coxnet_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['coxnet'][0]:.4f}, {bootstrap_cis['coxnet'][1]:.4f}]")
-    print(f"  RSF Baseline:        Mean Test C-index = {np.mean(rsf_test_scores):.4f} +/- {np.std(rsf_test_scores):.4f} | Pooled Bootstrap 95% CI = [{bootstrap_cis['rsf'][0]:.4f}, {bootstrap_cis['rsf'][1]:.4f}]")
+    print(f"  DHOF (Full):         Mean Test C-index = {np.mean(dhof_test_scores):.4f} +/- {np.std(dhof_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['dhof'][0]:.4f}, {bootstrap_cis['dhof'][1]:.4f}]")
+    print(f"  No-Var Ablation:     Mean Test C-index = {np.mean(no_var_test_scores):.4f} +/- {np.std(no_var_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['no_var'][0]:.4f}, {bootstrap_cis['no_var'][1]:.4f}]")
+    print(f"  Attention Fusion:    Mean Test C-index = {np.mean(attn_test_scores):.4f} +/- {np.std(attn_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['attn'][0]:.4f}, {bootstrap_cis['attn'][1]:.4f}]")
+    print(f"  Naive Concat:        Mean Test C-index = {np.mean(concat_test_scores):.4f} +/- {np.std(concat_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['concat'][0]:.4f}, {bootstrap_cis['concat'][1]:.4f}]")
+    print(f"  No-Orth Ablation:    Mean Test C-index = {np.mean(no_orth_test_scores):.4f} +/- {np.std(no_orth_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['no_orth'][0]:.4f}, {bootstrap_cis['no_orth'][1]:.4f}]")
+    print(f"  Coxnet Baseline:     Mean Test C-index = {np.mean(coxnet_test_scores):.4f} +/- {np.std(coxnet_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['coxnet'][0]:.4f}, {bootstrap_cis['coxnet'][1]:.4f}]")
+    print(f"  RSF Baseline:        Mean Test C-index = {np.mean(rsf_test_scores):.4f} +/- {np.std(rsf_test_scores, ddof=1):.4f} | 95% Percentile CI = [{bootstrap_cis['rsf'][0]:.4f}, {bootstrap_cis['rsf'][1]:.4f}]")
     print(f"{'-'*85}")
-    print(f"CALIBRATION & POWER ANALYSIS:")
+    print(f"CALIBRATION:")
     print(f"  - Median Log-rank p-value across 25 splits: {np.median(logrank_ps):.4e} ({np.mean(np.array(logrank_ps) < 0.05)*100:.1f}% splits p < 0.05)")
-    print(f"  - Empirical Sample Size required for 80% power at alpha=0.05: N = {power_info['req_n_80']}")
     print(f"{'='*85}")
 
     # -------------------------------------------------------------------------

@@ -3,7 +3,7 @@
 # ==============================================================================
 
 data:
-  data_path: "../BRCA_Dataset/brca_tcga_pancan_real_survival.csv"
+  data_path: "../data/brca_tcga_pancan_real_survival.csv"
   random_seed: 42
 
   # Modality column prefixes
@@ -13,12 +13,19 @@ data:
     mutation: "mu_"
     protein: "pp_"
 
-  # Clinical columns
+  # Clinical columns (renamed from mislabeled CSV headers)
+  clinical_rename:
+    PR.Status: "age"
+    ER.Status: "pam50_subtype"
+    HER2.Final.Status: "stage"
+    histological.type: "t_stage"
   clinical_columns:
-    - "PR.Status"
-    - "ER.Status"
-    - "HER2.Final.Status"
-    - "histological.type"
+    - "age"
+    - "pam50_subtype"
+    - "stage"
+    - "t_stage"
+  clinical_numeric:
+    - "age"
 
   # Target event column (0 = censored/alive, 1 = event/dead)
   event_column: "vital.status"

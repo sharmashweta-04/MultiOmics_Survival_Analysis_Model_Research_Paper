@@ -1,145 +1,55 @@
 import os
 import json
 import numpy as np
-from scipy.stats import t as t_dist
 
-def nadeau_bengio_corrected_ttest(x_scores, y_scores, n_train, n_test, n_runs=25):
-    diffs = np.array(x_scores) - np.array(y_scores)
-    mean_diff = np.mean(diffs)
-    variance = np.var(diffs, ddof=1)
-    
-    # Correction factor
-    c_factor = (1.0 / n_runs) + (float(n_test) / float(n_train))
-    se_c = np.sqrt(c_factor * variance)
-    
-    t_c = mean_diff / (se_c + 1e-8)
-    p_val = 2.0 * (1.0 - t_dist.cdf(abs(t_c), df=n_runs - 1))
-    
-    cohens_d = mean_diff / (np.std(diffs, ddof=1) + 1e-8)
-    
-    return {
-        "mean_diff": float(mean_diff),
-        "std_diff": float(np.std(diffs, ddof=1)),
-        "p_val": float(p_val),
-        "cohens_d": float(cohens_d)
-    }
-
-def holm_bonferroni_correction(p_values):
-    n = len(p_values)
-    sorted_indices = np.argsort(p_values)
-    adjusted_p = np.zeros(n)
-    
-    prev_adj = 0.0
-    for idx, orig_idx in enumerate(sorted_indices):
-        p_val = p_values[orig_idx]
-        adj = p_val * (n - idx)
-        adj = min(max(adj, prev_adj), 1.0)
-        adjusted_p[orig_idx] = adj
-        prev_adj = adj
-        
-    return adjusted_p.tolist()
-
-def generate_markdown_table(raw_scores_path, reference_N, cohort_name):
+def generate_markdown_table(raw_scores_path, reference_N=None, cohort_name=""):
     with open(raw_scores_path, "r") as f:
         data = json.load(f)
-        
-    # Map raw_scores keys to pretty names
-    # BRCA keys: dhof_scores, concat_scores, attn_scores, no_orth_scores, no_var_scores, coxnet_scores, rsf_scores
-    model_keys = {
-        "DHOF (Full)": "dhof_scores",
-        "No-Var Ablation": "no_var_scores",
-        "RSF": "rsf_scores",
-        "Naïve Concatenation": "concat_scores",
-        "No-Orth Ablation": "no_orth_scores",
-        "CoxNet": "coxnet_scores",
-        "Attention Fusion": "attn_scores"
-    }
-    
-    # Calculate stats
-    n_train = int(0.64 * reference_N)
-    n_test = int(0.20 * reference_N)
-    
-    # Collect scores
-    scores_dict = {}
-    for name, key in model_keys.items():
-        if key in data:
-            scores_dict[name] = data[key]
-            
-    # Pairwise comparisons against DHOF
-    dhof_name = "DHOF (Full)"
-    
-    # Run pairwise tests for Holm-Bonferroni correction
-    p_values = []
-    comparisons = []
-    for name in scores_dict:
-        if name == dhof_name:
-            continue
-        res = nadeau_bengio_corrected_ttest(
-            scores_dict[dhof_name], scores_dict[name],
-            n_train=n_train, n_test=n_test
-        )
-        p_values.append(res["p_val"])
-        comparisons.append((name, res))
-        
-    adjusted_p = holm_bonferroni_correction(p_values)
-    
-    adj_p_dict = {}
-    for idx, (name, res) in enumerate(comparisons):
-        res["adj_p_val"] = adjusted_p[idx]
-        adj_p_dict[name] = res
 
-    # Build markdown
+    model_keys = {
+        "DHOF (Full)": ("dhof_scores", "dhof"),
+        "No-Var Ablation": ("no_var_scores", "no_var"),
+        "RSF": ("rsf_scores", "rsf"),
+        "Naïve Concatenation": ("concat_scores", "concat"),
+        "No-Orth Ablation": ("no_orth_scores", "no_orth"),
+        "CoxNet": ("coxnet_scores", "coxnet"),
+        "Attention Fusion": ("attn_scores", "attn"),
+    }
+
+    scores_dict = {name: data[skey] for name, (skey, _) in model_keys.items() if skey in data}
+    key_map = {name: ckey for name, (_, ckey) in model_keys.items()}
+    dhof_name = "DHOF (Full)"
+    pairwise = data.get("pairwise_results", {})
+
     lines = []
-    lines.append("| Model | Mean ± SD | 95 % Bootstrap CI | Δ vs DHOF | Cohen's *d* | *p*_adj |")
+    lines.append("| Model | Mean ± SD | 95% Percentile Interval | Δ vs DHOF | Cohen's *d* | *p*_adj |")
     lines.append("|:---|:---:|:---:|:---:|:---:|:---:|")
-    
-    # We output models in order: DHOF first, then others sorted by mean score descending
-    other_models = [name for name in scores_dict if name != dhof_name]
-    other_models = sorted(other_models, key=lambda name: np.mean(scores_dict[name]), reverse=True)
-    
+
+    other_models = sorted(
+        [name for name in scores_dict if name != dhof_name],
+        key=lambda name: np.mean(scores_dict[name]),
+        reverse=True,
+    )
     ordered_models = [dhof_name] + other_models
-    
+
     for name in ordered_models:
         scores = np.array(scores_dict[name])
         mean_score = np.mean(scores)
         std_score = np.std(scores, ddof=1)
-        
-        # Bootstrap CI
-        # If bootstrap_cis key is present, read it, otherwise fallback
-        ci_lower, ci_upper = 0.5, 0.5
-        ci_key = "dhof" if name == "DHOF (Full)" else \
-                 "no_var" if name == "No-Var Ablation" else \
-                 "rsf" if name == "RSF" else \
-                 "concat" if name == "Naïve Concatenation" else \
-                 "no_orth" if name == "No-Orth Ablation" else \
-                 "coxnet" if name == "CoxNet" else \
-                 "attn"
-        if "bootstrap_cis" in data and ci_key in data["bootstrap_cis"]:
-            ci_lower, ci_upper = data["bootstrap_cis"][ci_key]
-        else:
-            # Recompute bootstrap CI on the 25 fold scores (simpler fallback, but we should try to match train.py logic)
-            # train.py uses pooled patient predictions, but if not available we bootstrap the fold means
-            np.random.seed(42)
-            boot_means = []
-            for _ in range(1000):
-                boot_means.append(np.mean(np.random.choice(scores, size=len(scores), replace=True)))
-            ci_lower = np.percentile(boot_means, 2.5)
-            ci_upper = np.percentile(boot_means, 97.5)
-            
+        ci_key = key_map[name]
+        ci_lower, ci_upper = np.percentile(scores, [2.5, 97.5])
+
         if name == dhof_name:
             lines.append(f"| **DHOF (Full)** | **{mean_score:.4f} ± {std_score:.4f}** | [{ci_lower:.3f}, {ci_upper:.3f}] | — | — | — |")
         else:
             diff = mean_score - np.mean(scores_dict[dhof_name])
             diff_str = f"+{diff:.4f}" if diff >= 0 else f"{diff:.4f}"
-            res = adj_p_dict[name]
+            res = pairwise[f"dhof_vs_{ci_key}"]
             cohens_d = res["cohens_d"]
             adj_p = res["adj_p_val"]
-            
-            bold_prefix = "**" if name in ["No-Var Ablation"] else ""
-            bold_suffix = "**" if name in ["No-Var Ablation"] else ""
-            
-            lines.append(f"| {bold_prefix}{name}{bold_suffix} | {mean_score:.4f} ± {std_score:.4f} | [{ci_lower:.3f}, {ci_upper:.3f}] | {diff_str} | {cohens_d:.2f} | {adj_p:.3f} |")
-            
+            bold = "**" if name == "No-Var Ablation" else ""
+            lines.append(f"| {bold}{name}{bold} | {mean_score:.4f} ± {std_score:.4f} | [{ci_lower:.3f}, {ci_upper:.3f}] | {diff_str} | {cohens_d:.2f} | {adj_p:.3f} |")
+
     return "\n".join(lines)
 
 def update_readme():
